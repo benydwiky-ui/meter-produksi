@@ -6,11 +6,15 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// Alamat API dapat diubah dari halaman Profil > Pengaturan Server.
+String baseUrl = 'http://172.20.10.2:8000/api';
 
-void main() => runApp(const PetugasApp());
-
-// KONFIGURASI API
-const String baseUrl = 'http://172.20.10.2:8000/api';
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  baseUrl = prefs.getString('api_base_url') ?? baseUrl;
+  runApp(const PetugasApp());
+}
 
 const Color primaryColor = Color(0xFF008F89);
 const Color darkColor = Color(0xFF173F49);
@@ -228,6 +232,9 @@ void showMessage(BuildContext context, String message, {bool error = false}) {
 // PENYIMPANAN LOKAL UNTUK MODE OFFLINE
 const String offlineQueueKey = 'pencatatan_offline_queue';
 
+// Menyimpan alasan terakhir pengiriman ke server gagal agar mudah diperiksa.
+String? lastSyncError;
+
 Future<List<Map<String, dynamic>>> getOfflineQueue() async {
   final prefs = await SharedPreferences.getInstance();
   final raw = prefs.getString(offlineQueueKey);
@@ -281,7 +288,7 @@ Future<void> sendRecordToServer(Map<String, dynamic> record) async {
   request.fields['fk_n_engine'] = record['fk_n_engine'].toString();
   request.fields['m3_awal'] = record['m3_awal'].toString();
   request.fields['m3_akhir'] = record['m3_akhir'].toString();
-  request.fields['m3_angkut'] = record['m3_angkut'].toString();
+  request.fields['m3_angkat'] = (record['m3_angkat'] ?? record['m3_angkut'] ?? 0).toString();
   request.fields['tgl_baca_meter'] = record['tgl_baca_meter'].toString();
   request.files.add(http.MultipartFile.fromBytes(
     'foto_meteran', imageBytes,
@@ -306,11 +313,13 @@ Future<int> syncPendingRecords() async {
     try {
       await sendRecordToServer(record);
       sent++;
-    } catch (_) {
+    } catch (e) {
+      lastSyncError = e.toString();
       remaining.add(record);
     }
   }
   await saveOfflineQueue(remaining);
+  if (remaining.isEmpty) lastSyncError = null;
   return sent;
 }
 
@@ -704,11 +713,16 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           IconButton(onPressed: logout, icon: const Icon(Icons.logout)),
         ],
       ),
-      body: loading
-        ? const Center(child: CircularProgressIndicator())
-        : RefreshIndicator(
+      // Dashboard tetap dirender saat API sedang dimuat/gagal.
+      // Sebelumnya seluruh body diganti spinner sehingga menu tidak terlihat.
+      body: RefreshIndicator(
           onRefresh: loadData,
           child: ListView(padding: const EdgeInsets.all(16), children: [
+            if (loading)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: LinearProgressIndicator(minHeight: 3),
+              ),
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
@@ -800,9 +814,16 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                     : 'Semua data sudah tersinkron',
                     style: const TextStyle(fontWeight: FontWeight.w800, color: darkColor)),
                   const SizedBox(height: 3),
-                  Text(pendingCount > 0 ? 'Periksa koneksi, lalu tekan tombol sinkron.'
-                    : 'Data pencatatan tersimpan pada server.',
-                    style: const TextStyle(fontSize: 11, color: Color(0xFF718487))),
+                  Text(
+                    pendingCount > 0
+                      ? (lastSyncError == null
+                          ? 'Aplikasi akan mencoba mengirim ulang otomatis.'
+                          : 'Gagal mengirim: $lastSyncError')
+                      : 'Data pencatatan tersimpan pada server.',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: Color(0xFF718487)),
+                  ),
                 ])),
                 if (pendingCount > 0)
                   IconButton(
@@ -820,14 +841,18 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                 color: Color(0xFF829496), fontWeight: FontWeight.w800, letterSpacing: .8)),
             ]),
             const SizedBox(height: 8),
-            _menu(Icons.add_circle_rounded, 'Input Meteran',
-              'Catat angka meter dan lampirkan foto dokumentasi',
-              () => open(const FormInputScreen())),
-            _menu(Icons.history_rounded, 'Riwayat Pencatatan',
-              'Lihat data tersimpan dan status pengiriman ke server',
-              () => open(const HistoryScreen())),
+            Row(
+              children: [
+                _quickMenu(Icons.add_a_photo_rounded, 'Input Meteran',
+                  'Catat angka dan foto meter', () => open(const SourceSelectionScreen())),
+                const SizedBox(width: 12),
+                _quickMenu(Icons.history_rounded, 'Riwayat',
+                  'Lihat pencatatan berdasarkan tanggal', () => open(const HistoryScreen())),
+              ],
+            ),
+            const SizedBox(height: 12),
             _menu(Icons.manage_accounts_rounded, 'Profil Petugas',
-              'Perbarui informasi akun dan nomor telepon',
+              'Edit informasi akun, foto petugas, dan pengaturan server API',
               () => open(const ProfileScreen())),
             const SizedBox(height: 10),
             const Center(child: Text(
@@ -864,6 +889,49 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           style: const TextStyle(color: Color(0xFF718487), fontSize: 11,
             fontWeight: FontWeight.w600)),
       ]),
+    ),
+  );
+
+  Widget _quickMenu(IconData icon, String title, String subtitle, VoidCallback onTap) => Expanded(
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(19),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 142),
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(19),
+          border: Border.all(color: const Color(0xFFE2ECEB)),
+          boxShadow: [
+            BoxShadow(color: darkColor.withValues(alpha: .035),
+              blurRadius: 12, offset: const Offset(0, 5)),
+          ],
+        ),
+        height: 142,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 45, height: 45,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF0B9C94), Color(0xFF14515D)],
+                ),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(icon, color: Colors.white, size: 23),
+            ),
+            const SizedBox(height: 17),
+            Text(title, style: const TextStyle(
+              color: darkColor, fontSize: 14, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 4),
+            Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Color(0xFF718487), fontSize: 10, height: 1.35)),
+          ],
+        ),
+      ),
     ),
   );
 
@@ -904,8 +972,168 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   );
 }
 
+class SourceSelectionScreen extends StatefulWidget {
+  const SourceSelectionScreen({super.key});
+  @override
+  State<SourceSelectionScreen> createState() => _SourceSelectionScreenState();
+}
+
+class _SourceSelectionScreenState extends State<SourceSelectionScreen> {
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> sources = [];
+  static const allowed = ['GU1', 'GU2', 'GC1', 'SBT', 'WBA'];
+
+  String codeOf(Map<String, dynamic> item) {
+    final code = (item['kd_sumber'] ?? item['kode_sumber'] ?? item['nm_sumber'] ?? '').toString().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    return allowed.firstWhere((v) => code.contains(v), orElse: () => code);
+  }
+
+  @override
+  void initState() { super.initState(); load(); }
+
+  Future<void> load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final response = await apiGet('/profile');
+      final user = response['user'] is Map ? Map<String, dynamic>.from(response['user']) : response;
+      final raw = user['akses_sumber'];
+      final list = raw is List ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : <Map<String, dynamic>>[];
+      final filtered = list.where((e) => allowed.contains(codeOf(e))).toList();
+      if (!mounted) return;
+      setState(() { sources = filtered; loading = false; });
+    } catch (e) {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('user_data');
+      if (raw != null) {
+        try {
+          final user = Map<String, dynamic>.from(jsonDecode(raw));
+          final list = user['akses_sumber'];
+          if (list is List) sources = list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).where((e) => allowed.contains(codeOf(e))).toList();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() { loading = false; error = e.toString(); });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Pilih Lokasi Sumber')),
+    body: loading ? const Center(child: CircularProgressIndicator()) : RefreshIndicator(
+      onRefresh: load,
+      child: ListView(padding: const EdgeInsets.all(16), children: [
+        const Text('PILIH LOKASI SUMBER', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: darkColor)),
+        const SizedBox(height: 6),
+        const Text('Pilih sumber untuk melihat riwayat pencatatannya.', style: TextStyle(color: Colors.black54)),
+        const SizedBox(height: 16),
+        if (error != null) Text('Mode cache: $error', style: const TextStyle(color: Colors.deepOrange)),
+        if (sources.isEmpty) const Padding(padding: EdgeInsets.only(top: 50), child: Center(child: Text('Daftar sumber GU1, GU2, GC1, SBT, atau WBA belum tersedia pada akses akun.'))),
+        ...sources.map((source) {
+          final code = codeOf(source);
+          final label = source['nm_sumber']?.toString() ?? source['kd_sumber']?.toString() ?? code;
+          return Card(elevation: 0, child: ListTile(
+            leading: Container(width: 46, height: 46, decoration: BoxDecoration(color: const Color(0xFFE4F4F0), borderRadius: BorderRadius.circular(13)), child: const Icon(Icons.water_drop_rounded, color: primaryColor)),
+            title: Text(code, style: const TextStyle(fontWeight: FontWeight.w900, color: darkColor)),
+            subtitle: Text(label), trailing: const Icon(Icons.chevron_right_rounded, color: primaryColor),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SourceHistoryScreen(source: source))),
+          ));
+        }),
+      ]),
+    ),
+  );
+}
+
+class SourceHistoryScreen extends StatefulWidget {
+  final Map<String, dynamic> source;
+  const SourceHistoryScreen({super.key, required this.source});
+  @override
+  State<SourceHistoryScreen> createState() => _SourceHistoryScreenState();
+}
+
+class _SourceHistoryScreenState extends State<SourceHistoryScreen> {
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> records = [];
+  String get sourceName => (widget.source['nm_sumber'] ?? widget.source['kd_sumber'] ?? '').toString();
+  String get sourceId => (widget.source['id_sumber'] ?? '').toString();
+
+  bool belongs(Map<String, dynamic> item) {
+    final itemSource = (item['nm_sumber'] ?? item['nama_sumber'] ?? item['kd_sumber'] ?? '').toString();
+    if (itemSource.isNotEmpty && itemSource.toLowerCase() == sourceName.toLowerCase()) return true;
+    final itemCode = (item['kd_sumber'] ?? item['kode_sumber'] ?? '').toString().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    final sourceCode = (widget.source['kd_sumber'] ?? widget.source['kode_sumber'] ?? sourceName).toString().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (itemCode.isNotEmpty && itemCode == sourceCode) return true;
+    final fk = (item['fk_petugas_sumber'] ?? '').toString();
+    final sourceFk = (widget.source['fk_petugas_sumber'] ?? widget.source['id_petugas_sumber'] ?? '').toString();
+    return (sourceFk.isNotEmpty && fk == sourceFk) || (sourceId.isNotEmpty && fk == sourceId);
+  }
+
+  @override
+  void initState() { super.initState(); load(); }
+  Future<void> load() async {
+    setState(() { loading = true; error = null; });
+    try {
+      final response = await apiGet('/pencatatan/riwayat');
+      final raw = response['data'] ?? response['riwayat'] ?? response['pencatatan'] ?? [];
+      final pending = await getOfflineQueue();
+      final all = <Map<String, dynamic>>[
+        ...pending.map((e) => {...e, 'id': e['local_id'], 'status_sinkronisasi': 'Tertunda (offline)'}),
+        if (raw is List) ...raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)),
+      ];
+      final filtered = all.where(belongs).toList()..sort((a,b) {
+        final da = DateTime.tryParse(a['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
+        final db = DateTime.tryParse(b['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
+        return db.compareTo(da);
+      });
+      if (!mounted) return;
+      setState(() { records = filtered; loading = false; });
+    } catch (e) {
+      final pending = await getOfflineQueue();
+      if (!mounted) return;
+      setState(() { error = e.toString(); records = pending.where(belongs).toList()..sort((a,b) => (DateTime.tryParse(b['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970)).compareTo(DateTime.tryParse(a['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970))); loading = false; });
+    }
+  }
+
+  String monthLabel(DateTime d) { const m = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember']; return '${m[d.month-1]} ${d.year}'; }
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = <String, List<Map<String, dynamic>>>{};
+    for (final item in records) {
+      final d = DateTime.tryParse(item['tgl_baca_meter']?.toString() ?? '')?.toLocal() ?? DateTime(1970);
+      groups.putIfAbsent(monthLabel(d), () => []).add(item);
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text('Riwayat $sourceName'), actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh))]),
+      body: loading ? const Center(child: CircularProgressIndicator()) : RefreshIndicator(onRefresh: load, child: ListView(padding: const EdgeInsets.fromLTRB(14,14,14,100), children: [
+        if (error != null) Card(color: const Color(0xFFFFF3E0), child: Padding(padding: const EdgeInsets.all(12), child: Text('Server tidak terhubung. Menampilkan antrean offline jika tersedia. $error'))),
+        if (records.isEmpty) const Padding(padding: EdgeInsets.only(top: 100), child: Center(child: Text('Belum ada riwayat pencatatan untuk sumber ini.'))),
+        ...groups.entries.map((group) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(padding: const EdgeInsets.only(top: 12,bottom: 6), child: Text(group.key.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w900, color: primaryColor, letterSpacing: .7))),
+          ...group.value.map((item) {
+            final d = DateTime.tryParse(item['tgl_baca_meter']?.toString() ?? '')?.toLocal() ?? DateTime(1970);
+            return Card(elevation: 0, child: ListTile(
+              leading: const CircleAvatar(backgroundColor: Color(0xFFE6F4F1), child: Icon(Icons.speed, color: primaryColor)),
+              title: Text('${d.day} ${monthLabel(d)}', style: const TextStyle(fontWeight: FontWeight.w800, color: darkColor)),
+              subtitle: Text('Meter ${item['no_meteran'] ?? item['fk_n_engine'] ?? '-'}  •  Awal ${item['m3_awal'] ?? '-'}  •  Akhir ${item['m3_akhir'] ?? '-'}\nM3 Angkat ${item['m3_angkat'] ?? '-'}'),
+              isThreeLine: true, trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RecordDetailScreen(record: item))),
+            ));
+          }),
+        ])),
+      ])),
+      bottomNavigationBar: SafeArea(child: Padding(padding: const EdgeInsets.fromLTRB(16,8,16,12), child: SizedBox(height: 52, child: ElevatedButton.icon(
+        onPressed: () async { await Navigator.push(context, MaterialPageRoute(builder: (_) => FormInputScreen(initialSource: widget.source))); await load(); },
+        icon: const Icon(Icons.add), label: const Text('TAMBAH PENCATATAN'),
+      )))),
+    );
+  }
+}
+
 class FormInputScreen extends StatefulWidget {
-  const FormInputScreen({super.key});
+  final Map<String, dynamic>? initialSource;
+  const FormInputScreen({super.key, this.initialSource});
   @override
   State<FormInputScreen> createState() => _FormInputScreenState();
 }
@@ -920,14 +1148,18 @@ class _FormInputScreenState extends State<FormInputScreen> {
   List<Map<String, dynamic>> sumber = [];
   Map<String, dynamic>? selectedSource;
   
-  int? fkMeteranInduk; // ID meteran otomatis
-  String? noMeteran;   // Nama/no meteran untuk tampilan
+  int? fkMeteranInduk; // ID meteran yang dipilih
+  String? noMeteran;   // Nomor meteran untuk tampilan
+  Map<String, dynamic>? selectedMeteran;
+  List<Map<String, dynamic>> meteranTersedia = [];
+  bool loadingMeteran = false;
   String? fkPetugasSumber;
 
   XFile? photo;
   Uint8List? photoBytes;
   bool loadingProfile = true;
   bool saving = false;
+  DateTime selectedDate = DateTime.now();
 
   @override
   void initState() {
@@ -952,12 +1184,14 @@ class _FormInputScreenState extends State<FormInputScreen> {
               .toList()
           : <Map<String, dynamic>>[];
 
-      final resolvedPetugasSumber = resolveFkPetugasSumber(user);
+      final resolvedPetugasSumber = resolveFkPetugasSumber(widget.initialSource ?? user) ?? resolveFkPetugasSumber(user);
 
       if (!mounted) return;
       setState(() {
         sumber = items;
-        if (sumber.isNotEmpty) selectedSource = sumber.first;
+        if (widget.initialSource != null) {
+          selectedSource = sumber.firstWhere((e) => e['id_sumber']?.toString() == widget.initialSource!['id_sumber']?.toString(), orElse: () => widget.initialSource!);
+        } else if (sumber.isNotEmpty) { selectedSource = sumber.first; }
         fkPetugasSumber = resolvedPetugasSumber;
         loadingProfile = false;
       });
@@ -985,8 +1219,10 @@ class _FormInputScreenState extends State<FormInputScreen> {
       if (!mounted) return;
       setState(() {
         sumber = cachedSources;
-        if (sumber.isNotEmpty) selectedSource = sumber.first;
-        fkPetugasSumber = cachedFkPetugasSumber;
+        if (widget.initialSource != null) {
+          selectedSource = sumber.firstWhere((e) => e['id_sumber']?.toString() == widget.initialSource!['id_sumber']?.toString(), orElse: () => widget.initialSource!);
+        } else if (sumber.isNotEmpty) { selectedSource = sumber.first; }
+        fkPetugasSumber = resolveFkPetugasSumber(widget.initialSource ?? <String, dynamic>{}) ?? cachedFkPetugasSumber;
         loadingProfile = false;
       });
 
@@ -1005,32 +1241,44 @@ class _FormInputScreenState extends State<FormInputScreen> {
 
   Future<void> cariMeteranOtomatis() async {
     if (selectedSource == null) return;
-    
-    final idSumberTerpilih = selectedSource!['id_sumber'];
-    
+
+    final idSumberTerpilih = selectedSource!['id_sumber']?.toString();
+    if (idSumberTerpilih == null || idSumberTerpilih.isEmpty) return;
+
+    setState(() {
+      loadingMeteran = true;
+      meteranTersedia = [];
+      selectedMeteran = null;
+      fkMeteranInduk = null;
+      noMeteran = null;
+    });
+
     try {
-      // Ambil daftar meteran dari API
       final items = await apiGetList('/master-meteran');
-      
-      // Cari meteran yang fk_master_sumber-nya sama dengan id_sumber terpilih
-      final meteranCocok = items.firstWhere(
-        (m) => m['fk_master_sumber'].toString() == idSumberTerpilih.toString(),
-        orElse: () => {}, 
-      );
+      final cocok = items
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .where((meter) =>
+              meter['fk_master_sumber']?.toString() == idSumberTerpilih &&
+              meter['id_master_meter_induk'] != null)
+          .toList();
 
       if (!mounted) return;
       setState(() {
-        if (meteranCocok.isNotEmpty) {
-          fkMeteranInduk = int.tryParse(meteranCocok['id_master_meter_induk'].toString());
-          noMeteran = meteranCocok['no_meteran']?.toString();
-        } else {
-          fkMeteranInduk = null;
-          noMeteran = null;
+        meteranTersedia = cocok;
+        if (cocok.isNotEmpty) {
+          selectedMeteran = cocok.first;
+          fkMeteranInduk = int.tryParse(
+            cocok.first['id_master_meter_induk'].toString(),
+          );
+          noMeteran = cocok.first['no_meteran']?.toString();
         }
+        loadingMeteran = false;
       });
     } catch (e) {
       if (!mounted) return;
-      showMessage(context, 'Gagal mencocokkan meteran: $e', error: true);
+      setState(() => loadingMeteran = false);
+      showMessage(context, 'Gagal memuat daftar meteran: $e', error: true);
     }
   }
 
@@ -1055,6 +1303,24 @@ class _FormInputScreenState extends State<FormInputScreen> {
     }
 
     pakai.text = hasil.round().toString();
+  }
+
+  Future<void> chooseReadingDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 1)),
+      helpText: 'Pilih tanggal pencatatan',
+      cancelText: 'BATAL',
+      confirmText: 'PILIH',
+    );
+    if (picked != null && mounted) {
+      setState(() => selectedDate = DateTime(
+        picked.year, picked.month, picked.day,
+        DateTime.now().hour, DateTime.now().minute,
+      ));
+    }
   }
 
   Future<void> choosePhoto(ImageSource source) async {
@@ -1152,9 +1418,9 @@ class _FormInputScreenState extends State<FormInputScreen> {
         'no_meteran': noMeteran,       // <--- Otomatis
         'm3_awal': a.round(),
         'm3_akhir': b.round(),
-        'm3_angkut': valAngkut.round(), // Kirim M3 Angkat manual
+        'm3_angkat': valAngkut.round(), // Samakan nama field dengan Laravel
         'm3_pakai': valPakai.round(), 
-        'tgl_baca_meter': DateTime.now().toIso8601String(),
+        'tgl_baca_meter': selectedDate.toIso8601String(),
         'foto_nama': photo!.name,
         'foto_base64': base64Encode(photoBytes!),
         'status_sinkronisasi': 'Tertunda',
@@ -1168,8 +1434,9 @@ class _FormInputScreenState extends State<FormInputScreen> {
         queue.removeWhere((item) => item['local_id'] == localRecord['local_id']);
         await saveOfflineQueue(queue);
         sent = true;
-      } catch (_) {
+      } catch (e) {
         sent = false;
+        lastSyncError = e.toString();
       }
 
       if (!mounted) return;
@@ -1177,8 +1444,8 @@ class _FormInputScreenState extends State<FormInputScreen> {
         context,
         sent
             ? 'Data berhasil disimpan dan dikirim ke server.'
-            : 'Data tersimpan di perangkat. Akan dikirim otomatis saat jaringan tersedia.',
-        error: false,
+            : 'Data aman tersimpan di perangkat, tetapi pengiriman gagal: ${lastSyncError ?? "periksa API Laravel"}',
+        error: !sent,
       );
       setState(() {
         awal.clear();
@@ -1187,6 +1454,8 @@ class _FormInputScreenState extends State<FormInputScreen> {
         photo = null;
         photoBytes = null;
       });
+      // Kembali ke riwayat sumber; halaman riwayat akan memuat data terbaru.
+      Navigator.pop(context);
     } catch (e) {
       if (mounted) showMessage(context, 'Gagal menyimpan data offline: $e', error: true);
     } finally {
@@ -1249,59 +1518,88 @@ class _FormInputScreenState extends State<FormInputScreen> {
                 ),
                 const SizedBox(height: 18),
                 
-                // Dropdown Sumber Air
+                // Sumber telah dipilih pada halaman Pilih Lokasi Sumber.
                 if (loadingProfile)
                   const Center(child: CircularProgressIndicator())
                 else
+                  InputDecorator(
+                    decoration: const InputDecoration(labelText: 'Lokasi Sumber', prefixIcon: Icon(Icons.water_drop_outlined)),
+                    child: Text(selectedSource?['nm_sumber']?.toString() ?? selectedSource?['kd_sumber']?.toString() ?? '-', style: const TextStyle(fontWeight: FontWeight.w800, color: darkColor)),
+                  ),
+                const SizedBox(height: 14),
+                // Meter yang ditampilkan hanya milik sumber terpilih.
+
+                
+                // Pilihan meteran sesuai sumber air yang dipilih
+                if (loadingMeteran)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (meteranTersedia.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF1EE),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFF2D5CE)),
+                    ),
+                    child: const Row(children: [
+                      Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
+                      SizedBox(width: 9),
+                      Expanded(child: Text(
+                        'Belum ada meteran yang terdaftar untuk sumber air ini. Hubungi Admin.',
+                        style: TextStyle(fontSize: 12, color: darkColor,
+                          fontWeight: FontWeight.w600),
+                      )),
+                    ]),
+                  )
+                else
                   DropdownButtonFormField<Map<String, dynamic>>(
-                    initialValue: selectedSource,
+                    initialValue: selectedMeteran,
                     isExpanded: true,
                     decoration: const InputDecoration(
-                      labelText: 'Sumber Air', prefixIcon: Icon(Icons.water_drop_outlined)),
-                    items: sumber.map((item) {
-                      final label = item['nm_sumber']?.toString() ?? item['kd_sumber']?.toString() ?? 'Sumber';
-                      return DropdownMenuItem(value: item, child: Text(label, overflow: TextOverflow.ellipsis));
+                      labelText: 'Pilih Meteran',
+                      prefixIcon: Icon(Icons.speed_rounded),
+                    ),
+                    items: meteranTersedia.map((meter) {
+                      final nomor = meter['no_meteran']?.toString() ?? 'Meteran';
+                      final nama = meter['nm_master_meter_induk']?.toString();
+                      return DropdownMenuItem<Map<String, dynamic>>(
+                        value: meter,
+                        child: Text(
+                          nama == null || nama.isEmpty ? nomor : '$nomor • $nama',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      );
                     }).toList(),
                     onChanged: saving ? null : (value) {
+                      if (value == null) return;
                       setState(() {
-                        selectedSource = value;
-                        fkMeteranInduk = null; // Reset dulu
-                        noMeteran = null;
+                        selectedMeteran = value;
+                        fkMeteranInduk = int.tryParse(
+                          value['id_master_meter_induk'].toString(),
+                        );
+                        noMeteran = value['no_meteran']?.toString();
                       });
-                      cariMeteranOtomatis(); // Cari ulang meteran
                     },
                   ),
                 const SizedBox(height: 14),
                 
-                // Info Meteran Otomatis
-                Container(
-                  padding: const EdgeInsets.all(13),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF7FAFA),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFE1EAEA)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.speed_rounded, color: primaryColor, size: 20),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Text(
-                          fkMeteranInduk != null 
-                              ? 'Meteran terhubung: $noMeteran (ID: $fkMeteranInduk)' 
-                              : 'Meteran tidak ditemukan untuk sumber air ini.',
-                          style: TextStyle(
-                            fontSize: 12, 
-                            color: fkMeteranInduk != null ? darkColor : Colors.red,
-                            fontWeight: FontWeight.w600
-                          ),
-                        ),
-                      ),
-                    ],
+                InkWell(
+                  onTap: saving ? null : chooseReadingDate,
+                  borderRadius: BorderRadius.circular(15),
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: 'Tanggal Pencatatan',
+                      prefixIcon: Icon(Icons.calendar_month_rounded),
+                      suffixIcon: Icon(Icons.arrow_drop_down_rounded),
+                    ),
+                    child: Text(formatDate(selectedDate.toIso8601String()),
+                      style: const TextStyle(color: darkColor, fontWeight: FontWeight.w700)),
                   ),
                 ),
                 const SizedBox(height: 14),
-                
                 Row(children: [
                   Expanded(child: TextField(
                     controller: awal,
@@ -1445,8 +1743,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
       final local = pending.map((e) => <String, dynamic>{
         ...e, 'id': e['local_id'], 'status_sinkronisasi': 'Tertunda (offline)',
       }).toList();
+      final combined = [...local, ...(list is List ? list : [])];
+      combined.sort((a, b) {
+        final da = DateTime.tryParse((a is Map ? a['tgl_baca_meter'] : null)?.toString() ?? '') ?? DateTime(1970);
+        final db = DateTime.tryParse((b is Map ? b['tgl_baca_meter'] : null)?.toString() ?? '') ?? DateTime(1970);
+        return db.compareTo(da);
+      });
       if (!mounted) return;
-      setState(() { records = [...local, ...(list is List ? list : [])]; loading = false; });
+      setState(() { records = combined; loading = false; });
     } catch (e) {
       final pending = await getOfflineQueue();
       if (!mounted) return;
@@ -1455,7 +1759,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
         error = e.toString();
         records = pending.map((item) => <String, dynamic>{
           ...item, 'id': item['local_id'], 'status_sinkronisasi': 'Tertunda (offline)',
-        }).toList();
+        }).toList()..sort((a, b) {
+          final da = DateTime.tryParse(a['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
+          final db = DateTime.tryParse(b['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
+          return db.compareTo(da);
+        });
       });
     }
   }
@@ -1568,7 +1876,7 @@ class RecordDetailScreen extends StatelessWidget {
           _row('Tanggal Baca', formatDate(record['tgl_baca_meter'])),
           _row('M3 Awal', record['m3_awal']),
           _row('M3 Akhir', record['m3_akhir']),
-          _row('M3 Angkut', record['m3_angkut']),
+          _row('M3 Angkat', record['m3_angkat'] ?? record['m3_angkut']),
           _row('Kode Petugas Sumber', record['fk_petugas_sumber']),
           _row('Nomor Engine', record['fk_n_engine']),
           _row('Status Sinkronisasi', record['status_sinkronisasi'] ?? 'Terkirim ke server'),
@@ -1607,6 +1915,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String? profileError;
   int totalRecords = 0;
   int pendingRecords = 0;
+  final ImagePicker profilePicker = ImagePicker();
+  Uint8List? profilePhotoBytes;
 
   @override
   void initState() {
@@ -1615,6 +1925,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> loadProfile() async {
+    final localPrefs = await SharedPreferences.getInstance();
+    final savedPhoto = localPrefs.getString('petugas_profile_photo_base64');
+    if (savedPhoto != null) {
+      try {
+        profilePhotoBytes = base64Decode(savedPhoto);
+      } catch (_) {
+        profilePhotoBytes = null;
+      }
+    }
     if (mounted) {
       setState(() {
         loading = true;
@@ -1672,6 +1991,157 @@ class _ProfileScreenState extends State<ProfileScreen> {
     });
   }
 
+  Future<void> chooseProfilePhoto() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 42, height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFD8E3E3),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text('Ganti Foto Petugas',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: darkColor)),
+              const SizedBox(height: 5),
+              const Text('Pilih foto dari kamera atau galeri perangkat.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF718487))),
+              const SizedBox(height: 14),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFE7F5F1),
+                  child: Icon(Icons.camera_alt_rounded, color: primaryColor),
+                ),
+                title: const Text('Ambil foto sekarang', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Gunakan kamera perangkat'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _pickAndSaveProfilePhoto(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFE7F5F1),
+                  child: Icon(Icons.photo_library_rounded, color: primaryColor),
+                ),
+                title: const Text('Pilih dari galeri', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Gunakan foto yang sudah tersedia'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _pickAndSaveProfilePhoto(ImageSource.gallery);
+                },
+              ),
+              if (profilePhotoBytes != null)
+                ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xFFFFEEEE),
+                    child: Icon(Icons.delete_outline_rounded, color: Colors.red),
+                  ),
+                  title: const Text('Hapus foto profil', style: TextStyle(color: Colors.red, fontWeight: FontWeight.w700)),
+                  onTap: () async {
+                    Navigator.pop(sheetContext);
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.remove('petugas_profile_photo_base64');
+                    if (!mounted) return;
+                    setState(() => profilePhotoBytes = null);
+                    showMessage(context, 'Foto profil dihapus dari perangkat.');
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndSaveProfilePhoto(ImageSource source) async {
+    try {
+      final picked = await profilePicker.pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 1200,
+        maxHeight: 1200,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) throw Exception('File foto kosong.');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('petugas_profile_photo_base64', base64Encode(bytes));
+      if (!mounted) return;
+      setState(() => profilePhotoBytes = bytes);
+      showMessage(context, 'Foto profil berhasil diganti dan disimpan di perangkat ini.');
+    } catch (e) {
+      if (mounted) {
+        showMessage(context, 'Foto tidak dapat dipilih. Coba pilih dari galeri perangkat. Detail: $e', error: true);
+      }
+    }
+  }
+
+  Future<void> showApiSettings() async {
+    final controller = TextEditingController(text: baseUrl);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Pengaturan Server API'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Masukkan alamat Laravel yang sedang menjalankan API.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF718487))),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'Alamat API',
+                hintText: 'http://127.0.0.1:8000/api',
+                prefixIcon: Icon(Icons.link_rounded),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text('Contoh: http://192.168.1.10:8000/api',
+              style: TextStyle(fontSize: 10, color: Color(0xFF718487))),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('BATAL')),
+          ElevatedButton(onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('SIMPAN ALAMAT')),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result == null || result.trim().isEmpty) return;
+    var value = result.trim().replaceAll(RegExp(r'/+$'), '');
+    if (!value.endsWith('/api')) value = '$value/api';
+    final uri = Uri.tryParse(value);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      if (mounted) showMessage(context, 'Alamat server tidak valid.', error: true);
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('api_base_url', value);
+    baseUrl = value;
+    if (!mounted) return;
+    showMessage(context, 'Alamat server disimpan. Memuat ulang profil...');
+    await loadProfile();
+  }
+
   Future<void> saveProfile() async {
     if (name.text.trim().isEmpty) {
       showMessage(context, 'Nama tidak boleh kosong.', error: true);
@@ -1711,7 +2181,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
       await loadProfile();
     } catch (e) {
       if (mounted) {
-        showMessage(context, 'Gagal memperbarui profil: $e', error: true);
+        final detail = e.toString();
+        final message = detail.contains('Failed to fetch') ||
+                detail.contains('ClientException')
+            ? 'Server Laravel tidak dapat dijangkau. Buka Pengaturan Server API dan pastikan alamat IP serta port 8000 benar. Pastikan Laravel aktif dan CORS mengizinkan aplikasi Flutter Web.'
+            : 'Gagal memperbarui profil: $detail';
+        showMessage(context, message, error: true);
       }
     } finally {
       if (mounted) setState(() => saving = false);
@@ -1945,6 +2420,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         title: const Text('Profil Petugas'),
         actions: [
           IconButton(
+            tooltip: 'Pengaturan server API',
+            onPressed: showApiSettings,
+            icon: const Icon(Icons.dns_rounded),
+          ),
+          IconButton(
             tooltip: 'Muat ulang profil',
             onPressed: loading ? null : loadProfile,
             icon: const Icon(Icons.refresh_rounded),
@@ -2011,31 +2491,63 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     child: Column(
                       children: [
-                        Container(
-                          width: 88,
-                          height: 88,
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Color(0xFF0B9C94), Color(0xFF14515D)],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            borderRadius: BorderRadius.circular(27),
-                            boxShadow: [
-                              BoxShadow(
-                                color: darkColor.withValues(alpha: .16),
-                                blurRadius: 16,
-                                offset: const Offset(0, 7),
+                        Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Container(
+                              width: 112,
+                              height: 112,
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  colors: [Color(0xFF0B9C94), Color(0xFF14515D)],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                ),
+                                borderRadius: BorderRadius.circular(34),
+                                border: Border.all(color: Colors.white, width: 4),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: darkColor.withValues(alpha: .18),
+                                    blurRadius: 18,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
-                          child: const Icon(
-                            Icons.person_rounded,
-                            size: 49,
-                            color: Colors.white,
-                          ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(30),
+                                child: profilePhotoBytes == null
+                                    ? const Icon(Icons.person_rounded, size: 58, color: Colors.white)
+                                    : Image.memory(profilePhotoBytes!, fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => const Icon(
+                                          Icons.person_rounded, size: 58, color: Colors.white)),
+                              ),
+                            ),
+                            Positioned(
+                              right: -3,
+                              bottom: -3,
+                              child: Material(
+                                color: primaryColor,
+                                shape: const CircleBorder(),
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: chooseProfilePhoto,
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(10),
+                                    child: Icon(Icons.camera_alt_rounded, color: Colors.white, size: 19),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 13),
+                        const SizedBox(height: 9),
+                        TextButton.icon(
+                          onPressed: chooseProfilePhoto,
+                          icon: const Icon(Icons.photo_camera_back_rounded, size: 17),
+                          label: Text(profilePhotoBytes == null ? 'TAMBAH FOTO PETUGAS' : 'GANTI FOTO PETUGAS'),
+                          style: TextButton.styleFrom(foregroundColor: primaryColor),
+                        ),
+                        const SizedBox(height: 4),
                         Text(
                           displayName.toUpperCase(),
                           textAlign: TextAlign.center,
@@ -2213,6 +2725,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     child: Column(
                       children: [
+                        _settingTile(
+                          icon: Icons.dns_rounded,
+                          title: 'Pengaturan Server API',
+                          subtitle: 'Ubah alamat IP server Laravel tanpa mengedit kode',
+                          onTap: showApiSettings,
+                        ),
+                        const Divider(height: 1, indent: 62, endIndent: 12),
                         _settingTile(
                           icon: Icons.shield_outlined,
                           title: 'Keamanan Akun',
