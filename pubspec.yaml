@@ -1,0 +1,29 @@
+
+name: pencatatan_meter_mobile
+description: "Aplikasi Pencatatan Meter Produksi berbasis Flutter."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+  image_picker: ^1.1.0
+  shared_preferences: ^2.2.0
+  intl: ^0.18.1
+  image_picker_for_web: ^3.1.1
+
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  
