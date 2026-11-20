@@ -6,8 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 // Alamat API dapat diubah dari halaman Profil > Pengaturan Server.
-String baseUrl = 'http://172.20.10.2:8000/api';
+String baseUrl = 'http://172.18.10.58:8000/api';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -622,11 +623,20 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
       final dynamic history = historyResponse['data'] ??
           historyResponse['riwayat'] ?? historyResponse['pencatatan'] ?? [];
       final pending = await getOfflineQueue();
-      final pendingForDisplay = pending.map((item) => <String, dynamic>{
-        ...item,
-        'id': item['local_id'],
-        'status_sinkronisasi': 'Tertunda (offline)',
-      }).toList();
+      
+      // Filter: Hanya tampilkan data lokal yang BENAR-BENAR belum terkirim ke server
+      final serverIds = (history is List) 
+          ? history.whereType<Map>().map((e) => e['id']?.toString()).whereType<String>().toSet() 
+          : <String>{};
+      
+      final pendingForDisplay = pending
+          .where((item) => !serverIds.contains(item['local_id']?.toString()))
+          .map((item) => <String, dynamic>{
+            ...item,
+            'id': item['local_id'],
+            'status_sinkronisasi': 'Tertunda (offline)',
+          }).toList();
+          
       if (!mounted) return;
       setState(() {
         profile = user is Map ? Map<String, dynamic>.from(user) : {};
@@ -713,8 +723,6 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           IconButton(onPressed: logout, icon: const Icon(Icons.logout)),
         ],
       ),
-      // Dashboard tetap dirender saat API sedang dimuat/gagal.
-      // Sebelumnya seluruh body diganti spinner sehingga menu tidak terlihat.
       body: RefreshIndicator(
           onRefresh: loadData,
           child: ListView(padding: const EdgeInsets.all(16), children: [
@@ -1058,15 +1066,40 @@ class _SourceHistoryScreenState extends State<SourceHistoryScreen> {
   String get sourceName => (widget.source['nm_sumber'] ?? widget.source['kd_sumber'] ?? '').toString();
   String get sourceId => (widget.source['id_sumber'] ?? '').toString();
 
-  bool belongs(Map<String, dynamic> item) {
-    final itemSource = (item['nm_sumber'] ?? item['nama_sumber'] ?? item['kd_sumber'] ?? '').toString();
-    if (itemSource.isNotEmpty && itemSource.toLowerCase() == sourceName.toLowerCase()) return true;
-    final itemCode = (item['kd_sumber'] ?? item['kode_sumber'] ?? '').toString().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
-    final sourceCode = (widget.source['kd_sumber'] ?? widget.source['kode_sumber'] ?? sourceName).toString().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
-    if (itemCode.isNotEmpty && itemCode == sourceCode) return true;
-    final fk = (item['fk_petugas_sumber'] ?? '').toString();
-    final sourceFk = (widget.source['fk_petugas_sumber'] ?? widget.source['id_petugas_sumber'] ?? '').toString();
-    return (sourceFk.isNotEmpty && fk == sourceFk) || (sourceId.isNotEmpty && fk == sourceId);
+      bool belongs(Map<String, dynamic> item) {
+    // Ambil kode sumber dari halaman yang sedang dibuka (misal: GU2, GC1)
+    final sourceKd = (widget.source['kd_sumber'] ?? '').toString().toUpperCase();
+    final sourceNm = (widget.source['nm_sumber'] ?? '').toString().toLowerCase();
+
+    // Ambil data dari item riwayat
+    final itemKdSumber = (item['kd_sumber'] ?? '').toString().toUpperCase();
+    final itemNmSumber = (item['nm_sumber'] ?? '').toString().toLowerCase();
+    
+    // Jika data dari API sudah memiliki kd_sumber / nm_sumber, cocokkan langsung
+    if (itemKdSumber.isNotEmpty && itemKdSumber == sourceKd) return true;
+    if (itemNmSumber.isNotEmpty && itemNmSumber == sourceNm) return true;
+
+    // Trik Cadangan (Fallback): Jika di data riwayat tidak ada kd_sumber,
+    // kita cocokkan berdasarkan meteran yang terhubung ke sumber tersebut.
+    
+    // Di sumber GU2 (Sumber Utama 2), meternya adalah ID 6, 7, 8, 9
+    if (sourceKd == 'GU2' && ['6', '7', '8', '9'].contains(item['fk_n_engine']?.toString())) {
+      return true;
+    }
+    // Di sumber GC1 (Sumber Cadangan 1), meternya adalah ID 10, 11
+    if (sourceKd == 'GC1' && ['10', '11'].contains(item['fk_n_engine']?.toString())) {
+      return true;
+    }
+    // Di sumber SBT (Sbr. Batang Tabik), meternya adalah ID 12
+    if (sourceKd == 'SBT' && ['12'].contains(item['fk_n_engine']?.toString())) {
+      return true;
+    }
+    // Di sumber WBA (WTP. Batang Agam), meternya adalah ID 13
+    if (sourceKd == 'WBA' && ['13'].contains(item['fk_n_engine']?.toString())) {
+      return true;
+    }
+
+    return false;
   }
 
   @override
@@ -1740,9 +1773,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
       final response = await apiGet('/pencatatan/riwayat');
       final dynamic list = response['data'] ?? response['riwayat'] ?? response['pencatatan'] ?? [];
       final pending = await getOfflineQueue();
-      final local = pending.map((e) => <String, dynamic>{
-        ...e, 'id': e['local_id'], 'status_sinkronisasi': 'Tertunda (offline)',
-      }).toList();
+      
+      // Filter: Hanya tampilkan data lokal yang BENAR-BENAR belum terkirim ke server
+      final serverIds = (list is List) 
+          ? list.whereType<Map>().map((e) => e['id']?.toString()).whereType<String>().toSet() 
+          : <String>{};
+          
+      final local = pending
+          .where((e) => !serverIds.contains(e['local_id']?.toString()))
+          .map((e) => <String, dynamic>{
+            ...e, 'id': e['local_id'], 'status_sinkronisasi': 'Tertunda (offline)',
+          }).toList();
+          
       final combined = [...local, ...(list is List ? list : [])];
       combined.sort((a, b) {
         final da = DateTime.tryParse((a is Map ? a['tgl_baca_meter'] : null)?.toString() ?? '') ?? DateTime(1970);
@@ -1864,7 +1906,7 @@ class RecordDetailScreen extends StatelessWidget {
   final Map<String, dynamic> record;
   const RecordDetailScreen({super.key, required this.record});
 
-  @override
+    @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Detail Pencatatan')),
     body: ListView(padding: const EdgeInsets.all(16), children: [
@@ -1872,16 +1914,27 @@ class RecordDetailScreen extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Column(children: [
           _row('ID Pencatatan', record['id']),
-          _row('Sumber Air', record['nm_sumber']),
+          _row('Sumber Air', record['nm_sumber'] ?? record['kd_sumber'] ?? '-'),
           _row('Tanggal Baca', formatDate(record['tgl_baca_meter'])),
           _row('M3 Awal', record['m3_awal']),
           _row('M3 Akhir', record['m3_akhir']),
           _row('M3 Angkat', record['m3_angkat'] ?? record['m3_angkut']),
           _row('Kode Petugas Sumber', record['fk_petugas_sumber']),
-          _row('Nomor Engine', record['fk_n_engine']),
+          _row('Nomor Engine (Meter ID)', record['fk_n_engine']),
           _row('Status Sinkronisasi', record['status_sinkronisasi'] ?? 'Terkirim ke server'),
         ]),
       )),
+      
+      const SizedBox(height: 20),
+      // ▼▼▼ TAMBAHKAN INI UNTUK DEBUGGING ▼▼▼
+      const Text('DEBUG DATA MENTAH:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+      const SizedBox(height: 8),
+      Text(
+        const JsonEncoder.withIndent('  ').convert(record),
+        style: const TextStyle(fontSize: 10, fontFamily: 'monospace'),
+      ),
+      // ▲▲▲ SAMPAI SINI ▲▲▲
+      
       const SizedBox(height: 10),
       const Text('Detail foto mengikuti data yang dikirim dan disimpan oleh server.'),
     ]),
