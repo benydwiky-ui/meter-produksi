@@ -729,6 +729,7 @@ class _FormInputScreenState extends State<FormInputScreen> {
     );
   }
 
+  
   // =========================================================
   // SIMPAN PENCATATAN
   // =========================================================
@@ -743,6 +744,12 @@ class _FormInputScreenState extends State<FormInputScreen> {
     final b = double.tryParse(
       akhir.text.trim().replaceAll(',', '.'),
     );
+
+    // M3 Angkut
+    final valAngkut = double.tryParse(
+          angkut.text.trim().replaceAll(',', '.'),
+        ) ??
+        0;
 
     if (selectedSource == null) {
       showMessage(
@@ -772,7 +779,11 @@ class _FormInputScreenState extends State<FormInputScreen> {
       return;
     }
 
-    if (a == null || b == null || a < 0 || b < a) {
+    // -------------------------------------------------------
+    // VALIDASI M3 AWAL DAN M3 AKHIR
+    // -------------------------------------------------------
+
+    if (a == null || b == null || a < 0 || b < 0) {
       showMessage(
         context,
         'Periksa kembali M3 Awal dan M3 Akhir.',
@@ -780,6 +791,54 @@ class _FormInputScreenState extends State<FormInputScreen> {
       );
       return;
     }
+
+    // -------------------------------------------------------
+    // VALIDASI M3 ANGKUT
+    // -------------------------------------------------------
+    //
+    // Jika M3 Akhir lebih kecil dari M3 Awal,
+    // M3 Angkut harus lebih besar dari M3 Awal.
+    //
+    // Contoh:
+    // M3 Awal  = 3000
+    // M3 Akhir = 1000
+    // M3 Angkut = 9999
+    //
+    // M3 Pakai = (9999 - 3000) + 1000
+    //          = 7999
+
+    if (b < a && valAngkut <= a) {
+      showMessage(
+        context,
+        'M3 Akhir lebih kecil dari M3 Awal. '
+        'Isi M3 Angkut dengan nilai batas meter yang sesuai.',
+        error: true,
+      );
+      return;
+    }
+
+    // -------------------------------------------------------
+    // HITUNG M3 PAKAI
+    // -------------------------------------------------------
+
+    double hasilPakai;
+
+    if (b >= a) {
+      // Pembacaan normal.
+      hasilPakai = b - a;
+    } else {
+      // Meter kembali ke angka lebih rendah.
+      hasilPakai = (valAngkut - a) + b;
+    }
+
+    final valPakai = hasilPakai.round();
+
+    // Perbarui nilai M3 Pakai di form.
+    pakai.text = valPakai.toString();
+
+    // -------------------------------------------------------
+    // VALIDASI FOTO
+    // -------------------------------------------------------
 
     if (photoBytes == null || photo == null) {
       showMessage(
@@ -789,6 +848,10 @@ class _FormInputScreenState extends State<FormInputScreen> {
       );
       return;
     }
+
+    // -------------------------------------------------------
+    // KONFIRMASI SEBELUM MENYIMPAN
+    // -------------------------------------------------------
 
     final konfirmasi = await showDialog<bool>(
       context: context,
@@ -832,10 +895,8 @@ class _FormInputScreenState extends State<FormInputScreen> {
               ),
               Text('M3 Awal: ${awal.text}'),
               Text('M3 Akhir: ${akhir.text}'),
-              Text(
-                'M3 Angkat: ${angkut.text.isEmpty ? '0' : angkut.text}',
-              ),
-              Text('M3 Pakai: ${pakai.text}'),
+              Text('M3 Angkut: ${valAngkut.round()}'),
+              Text('M3 Pakai: ${valPakai}'),
               const SizedBox(height: 12),
               const Text(
                 'Pastikan seluruh data sudah benar sebelum disimpan.',
@@ -888,15 +949,9 @@ class _FormInputScreenState extends State<FormInputScreen> {
         } catch (_) {}
       }
 
-      final valAngkut = double.tryParse(
-            angkut.text.trim().replaceAll(',', '.'),
-          ) ??
-          0;
-
-      final valPakai = double.tryParse(
-            pakai.text.trim().replaceAll(',', '.'),
-          ) ??
-          0;
+      // -------------------------------------------------------
+      // DATA PENCATATAN
+      // -------------------------------------------------------
 
       final localRecord = <String, dynamic>{
         'local_id': DateTime.now()
@@ -911,7 +966,7 @@ class _FormInputScreenState extends State<FormInputScreen> {
         'm3_awal': a.round(),
         'm3_akhir': b.round(),
         'm3_angkat': valAngkut.round(),
-        'm3_pakai': valPakai.round(),
+        'm3_pakai': valPakai,
         'tgl_baca_meter': selectedDate.toIso8601String(),
         'foto_nama': photo!.name,
         'foto_base64': base64Encode(photoBytes!),
@@ -976,6 +1031,7 @@ class _FormInputScreenState extends State<FormInputScreen> {
       }
     }
   }
+
 
   // =========================================================
   // TAMPILAN FORM
