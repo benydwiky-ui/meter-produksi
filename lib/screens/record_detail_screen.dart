@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../config.dart';
 import '../models/helpers.dart';
 
 class RecordDetailScreen extends StatelessWidget {
