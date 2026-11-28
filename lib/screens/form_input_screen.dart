@@ -1,14 +1,16 @@
-
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../models/helpers.dart';
 import '../services/offline_service.dart';
+import '../services/database_service.dart';
 
 class FormInputScreen extends StatefulWidget {
   final Map<String, dynamic>? initialSource;
@@ -46,7 +48,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
 
   DateTime selectedDate = DateTime.now();
 
-  // Menandai apakah M3 Awal sedang diisi otomatis.
   bool m3AwalOtomatis = false;
 
   @override
@@ -59,10 +60,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
 
     loadSources();
   }
-
-  // =========================================================
-  // MEMUAT SUMBER AIR
-  // =========================================================
 
   Future<void> loadSources() async {
     try {
@@ -169,18 +166,12 @@ class _FormInputScreenState extends State<FormInputScreen> {
     }
   }
 
-  // =========================================================
-  // MEMUAT METERAN BERDASARKAN SUMBER AIR
-  // =========================================================
-
   Future<void> cariMeteranOtomatis() async {
     if (selectedSource == null) return;
 
-    final idSumberTerpilih =
-        selectedSource!['id_sumber']?.toString();
+    final idSumberTerpilih = selectedSource!['id_sumber']?.toString();
 
-    if (idSumberTerpilih == null ||
-        idSumberTerpilih.isEmpty) {
+    if (idSumberTerpilih == null || idSumberTerpilih.isEmpty) {
       return;
     }
 
@@ -192,68 +183,48 @@ class _FormInputScreenState extends State<FormInputScreen> {
       noMeteran = null;
     });
 
-    // Reset nilai M3 Awal ketika meteran berubah.
     awal.clear();
     m3AwalOtomatis = false;
 
     try {
-      final items = await apiGetList('/master-meteran');
+      // BACA DARI SQLITE
+      final cocok = await DatabaseService.instance.getMasterMeteranBySumber(idSumberTerpilih);
 
-      final cocok = items
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .where(
-            (meter) =>
-                meter['fk_master_sumber']?.toString() ==
-                    idSumberTerpilih &&
-                meter['id_master_meter_induk'] != null,
-          )
-          .toList();
+      // FILTER DUPLIKAT BERDASARKAN ID
+      final uniqueCocok = <int, Map<String, dynamic>>{};
+      for (var item in cocok) {
+        final id = int.tryParse(item['id_master_meter_induk'].toString());
+        if (id != null) {
+          uniqueCocok[id] = item; // Menimpa jika ada ID yang sama
+        }
+      }
+      final finalCocok = uniqueCocok.values.toList();
 
       if (!mounted) return;
 
       setState(() {
-        meteranTersedia = cocok;
-
-        if (cocok.isNotEmpty) {
-          selectedMeteran = cocok.first;
-
-          fkMeteranInduk = int.tryParse(
-            cocok.first['id_master_meter_induk'].toString(),
-          );
-
-          noMeteran = cocok.first['no_meteran']?.toString();
+        meteranTersedia = finalCocok; // Gunakan list yang sudah unik
+        if (finalCocok.isNotEmpty) {
+          selectedMeteran = finalCocok.first;
+          fkMeteranInduk = int.tryParse(finalCocok.first['id_master_meter_induk'].toString());
+          noMeteran = finalCocok.first['no_meteran']?.toString();
         }
-
         loadingMeteran = false;
       });
 
-      // Setelah meteran ditemukan, cari M3 Akhir sebelumnya.
       if (fkMeteranInduk != null) {
         await loadPreviousReading();
       }
     } catch (e) {
       if (!mounted) return;
-
       setState(() => loadingMeteran = false);
-
-      showMessage(
-        context,
-        'Gagal memuat daftar meteran: $e',
-        error: true,
-      );
+      showMessage(context, 'Gagal memuat daftar meteran dari database lokal: $e', error: true);
     }
   }
-
-  
-  // =========================================================
-  // MENCARI M3 AKHIR DARI PENCATATAN SEBELUMNYA
-  // =========================================================
 
   Future<void> loadPreviousReading() async {
     if (fkMeteranInduk == null) return;
 
-    // Simpan identitas meteran yang sedang dipilih.
     final idMeterDipilih = fkMeteranInduk.toString().trim();
     final nomorMeterDipilih = noMeteran?.trim() ?? '';
 
@@ -263,339 +234,84 @@ class _FormInputScreenState extends State<FormInputScreen> {
     });
 
     try {
-      // Ambil riwayat pencatatan dari server.
-      final response = await apiGet('/pencatatan/riwayat');
-
-      final dynamic data =
-          response['data'] ??
-          response['riwayat'] ??
-          response['pencatatan'] ??
-          [];
-
-      final serverRecords = data is List
-          ? data
-              .whereType<Map>()
-              .map(
-                (item) => Map<String, dynamic>.from(item),
-              )
-              .toList()
-          : <Map<String, dynamic>>[];
-
-      // Ambil pencatatan offline yang belum terkirim.
-      final pendingRecords = await getOfflineQueue();
+      // BACA RIWAYAT DARI SQLITE
+      final serverRecords = await DatabaseService.instance.getAllRiwayatServer();
+      final pendingRecords = await DatabaseService.instance.getAntrean();
 
       final allRecords = <Map<String, dynamic>>[
         ...serverRecords,
-        ...pendingRecords.map(
-          (item) => Map<String, dynamic>.from(item),
-        ),
+        ...pendingRecords,
       ];
 
-      // -------------------------------------------------------
-      // 1. CARI BERDASARKAN NOMOR METERAN
-      // -------------------------------------------------------
-      //
-      // Contoh:
-      // fk_n_engine = MTR-001
-      // no_meteran = MTR-001
-      //
-      // Jika ditemukan riwayat berdasarkan nomor meter,
-      // gunakan riwayat tersebut terlebih dahulu.
-      //
-      // Ini mencegah data meteran ID 1 ikut digunakan
-      // ketika meteran yang dipilih adalah MTR-001.
-
       final recordsByNoMeter = allRecords.where((item) {
-        final fkMeterRecord =
-            item['fk_n_engine']?.toString().trim() ?? '';
-
-        final noMeterRecord =
-            item['no_meteran']?.toString().trim() ?? '';
-
-        final m3Akhir = double.tryParse(
-          item['m3_akhir']?.toString() ?? '',
-        );
-
-        final cocokNomorMeter =
-            nomorMeterDipilih.isNotEmpty &&
-            (fkMeterRecord == nomorMeterDipilih ||
-                noMeterRecord == nomorMeterDipilih);
-
+        final fkMeterRecord = item['fk_n_engine']?.toString().trim() ?? '';
+        final noMeterRecord = item['no_meteran']?.toString().trim() ?? '';
+        final m3Akhir = double.tryParse(item['m3_akhir']?.toString() ?? '');
+        final cocokNomorMeter = nomorMeterDipilih.isNotEmpty &&
+            (fkMeterRecord == nomorMeterDipilih || noMeterRecord == nomorMeterDipilih);
         return cocokNomorMeter && m3Akhir != null;
       }).toList();
 
-      // -------------------------------------------------------
-      // 2. FALLBACK BERDASARKAN ID MASTER METERAN
-      // -------------------------------------------------------
-      //
-      // Digunakan jika riwayat tidak menyimpan nomor meter,
-      // tetapi masih menyimpan ID master meteran.
-      //
-      // Jika riwayat berdasarkan nomor meter sudah ditemukan,
-      // data ID angka tidak akan dicampurkan.
-
       final recordsById = allRecords.where((item) {
-        final fkMeterRecord =
-            item['fk_n_engine']?.toString().trim() ?? '';
-
-        final noMeterRecord =
-            item['no_meteran']?.toString().trim() ?? '';
-
-        final m3Akhir = double.tryParse(
-          item['m3_akhir']?.toString() ?? '',
-        );
-
-        final cocokId =
-            fkMeterRecord == idMeterDipilih;
-
-        // Jika nomor meter pada riwayat tersedia,
-        // pastikan nomor tersebut juga sesuai.
-        final nomorMeterKosong =
-            noMeterRecord.isEmpty;
-
-        final nomorMeterSesuai =
-            noMeterRecord == nomorMeterDipilih;
-
-        return cocokId &&
-            m3Akhir != null &&
-            (nomorMeterKosong || nomorMeterSesuai);
+        final fkMeterRecord = item['fk_n_engine']?.toString().trim() ?? '';
+        final noMeterRecord = item['no_meteran']?.toString().trim() ?? '';
+        final m3Akhir = double.tryParse(item['m3_akhir']?.toString() ?? '');
+        final cocokId = fkMeterRecord == idMeterDipilih;
+        final nomorMeterKosong = noMeterRecord.isEmpty;
+        final nomorMeterSesuai = noMeterRecord == nomorMeterDipilih;
+        return cocokId && m3Akhir != null && (nomorMeterKosong || nomorMeterSesuai);
       }).toList();
 
-      // Prioritaskan riwayat berdasarkan nomor meter.
-      // Jika tidak ada, gunakan ID master meteran.
-      final matchingRecords = recordsByNoMeter.isNotEmpty
-          ? recordsByNoMeter
-          : recordsById;
-
-      // -------------------------------------------------------
-      // 3. URUTKAN RIWAYAT DARI TANGGAL TERBARU
-      // -------------------------------------------------------
+      final matchingRecords = recordsByNoMeter.isNotEmpty ? recordsByNoMeter : recordsById;
 
       matchingRecords.sort((a, b) {
-        final dateA = DateTime.tryParse(
-              a['tgl_baca_meter']?.toString() ?? '',
-            ) ??
-            DateTime(1970);
-
-        final dateB = DateTime.tryParse(
-              b['tgl_baca_meter']?.toString() ?? '',
-            ) ??
-            DateTime(1970);
-
+        final dateA = DateTime.tryParse(a['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
+        final dateB = DateTime.tryParse(b['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
         return dateB.compareTo(dateA);
       });
 
-      // -------------------------------------------------------
-      // 4. PILIH RIWAYAT SEBELUM TANGGAL INPUT
-      // -------------------------------------------------------
-
       Map<String, dynamic>? previousRecord;
-
-      final tanggalInput = DateTime(
-        selectedDate.year,
-        selectedDate.month,
-        selectedDate.day,
-      );
+      final tanggalInput = DateTime(selectedDate.year, selectedDate.month, selectedDate.day);
 
       for (final item in matchingRecords) {
-        final tanggal = DateTime.tryParse(
-          item['tgl_baca_meter']?.toString() ?? '',
-        );
-
+        final tanggal = DateTime.tryParse(item['tgl_baca_meter']?.toString() ?? '');
         if (tanggal == null) continue;
-
-        final tanggalRecord = DateTime(
-          tanggal.year,
-          tanggal.month,
-          tanggal.day,
-        );
-
-        // Riwayat tidak boleh berasal dari tanggal
-        // setelah tanggal pencatatan sekarang.
+        final tanggalRecord = DateTime(tanggal.year, tanggal.month, tanggal.day);
         if (!tanggalRecord.isAfter(tanggalInput)) {
           previousRecord = item;
           break;
         }
       }
 
-      // -------------------------------------------------------
-      // 5. ISI M3 AWAL
-      // -------------------------------------------------------
-
       if (!mounted) return;
 
       if (previousRecord != null) {
-        final nilai = double.tryParse(
-          previousRecord['m3_akhir']?.toString() ?? '',
-        );
-
+        final nilai = double.tryParse(previousRecord['m3_akhir']?.toString() ?? '');
         if (nilai != null) {
           setState(() {
             awal.text = nilai.toString();
             m3AwalOtomatis = true;
           });
-
-          debugPrint('===== METERAN TERPILIH =====');
-          debugPrint('Nomor meter: $nomorMeterDipilih');
-          debugPrint('ID master: $idMeterDipilih');
-          debugPrint(
-            'Tanggal riwayat: ${previousRecord['tgl_baca_meter']}',
-          );
-          debugPrint(
-            'FK meter riwayat: ${previousRecord['fk_n_engine']}',
-          );
-          debugPrint('M3 Akhir sebelumnya: $nilai');
         }
       } else {
-        // Tidak ada riwayat sebelumnya untuk meteran ini.
-        // M3 Awal dapat diisi secara manual.
         setState(() {
           awal.clear();
           m3AwalOtomatis = false;
         });
-
-        debugPrint(
-          'Tidak ditemukan riwayat sebelumnya untuk '
-          'meteran $nomorMeterDipilih',
-        );
       }
     } catch (e) {
-      // Jika server gagal, cari dari data offline.
-      try {
-        final pendingRecords = await getOfflineQueue();
-
-        final offlineRecords = pendingRecords
-            .map(
-              (item) => Map<String, dynamic>.from(item),
-            )
-            .toList();
-
-        final recordsByNoMeter = offlineRecords.where((item) {
-          final fkMeterRecord =
-              item['fk_n_engine']?.toString().trim() ?? '';
-
-          final noMeterRecord =
-              item['no_meteran']?.toString().trim() ?? '';
-
-          final m3Akhir = double.tryParse(
-            item['m3_akhir']?.toString() ?? '',
-          );
-
-          return nomorMeterDipilih.isNotEmpty &&
-              (fkMeterRecord == nomorMeterDipilih ||
-                  noMeterRecord == nomorMeterDipilih) &&
-              m3Akhir != null;
-        }).toList();
-
-        final recordsById = offlineRecords.where((item) {
-          final fkMeterRecord =
-              item['fk_n_engine']?.toString().trim() ?? '';
-
-          final noMeterRecord =
-              item['no_meteran']?.toString().trim() ?? '';
-
-          final m3Akhir = double.tryParse(
-            item['m3_akhir']?.toString() ?? '',
-          );
-
-          return fkMeterRecord == idMeterDipilih &&
-              m3Akhir != null &&
-              (noMeterRecord.isEmpty ||
-                  noMeterRecord == nomorMeterDipilih);
-        }).toList();
-
-        final matchingRecords = recordsByNoMeter.isNotEmpty
-            ? recordsByNoMeter
-            : recordsById;
-
-        matchingRecords.sort((a, b) {
-          final dateA = DateTime.tryParse(
-                a['tgl_baca_meter']?.toString() ?? '',
-              ) ??
-              DateTime(1970);
-
-          final dateB = DateTime.tryParse(
-                b['tgl_baca_meter']?.toString() ?? '',
-              ) ??
-              DateTime(1970);
-
-          return dateB.compareTo(dateA);
+      if (mounted) {
+        setState(() {
+          awal.clear();
+          m3AwalOtomatis = false;
         });
-
-        Map<String, dynamic>? previousRecord;
-
-        final tanggalInput = DateTime(
-          selectedDate.year,
-          selectedDate.month,
-          selectedDate.day,
-        );
-
-        for (final item in matchingRecords) {
-          final tanggal = DateTime.tryParse(
-            item['tgl_baca_meter']?.toString() ?? '',
-          );
-
-          if (tanggal == null) continue;
-
-          final tanggalRecord = DateTime(
-            tanggal.year,
-            tanggal.month,
-            tanggal.day,
-          );
-
-          if (!tanggalRecord.isAfter(tanggalInput)) {
-            previousRecord = item;
-            break;
-          }
-        }
-
-        if (!mounted) return;
-
-        if (previousRecord != null) {
-          final nilai = double.tryParse(
-            previousRecord['m3_akhir']?.toString() ?? '',
-          );
-
-          if (nilai != null) {
-            setState(() {
-              awal.text = nilai.toString();
-              m3AwalOtomatis = true;
-            });
-          } else {
-            setState(() {
-              awal.clear();
-              m3AwalOtomatis = false;
-            });
-          }
-        } else {
-          setState(() {
-            awal.clear();
-            m3AwalOtomatis = false;
-          });
-        }
-      } catch (_) {
-        // Jika data offline juga tidak tersedia,
-        // M3 Awal tetap bisa diisi secara manual.
-        if (mounted) {
-          setState(() {
-            awal.clear();
-            m3AwalOtomatis = false;
-          });
-        }
       }
     } finally {
       if (mounted) {
-        setState(() {
-          loadingPreviousReading = false;
-        });
+        setState(() => loadingPreviousReading = false);
       }
     }
   }
-
-
-  // =========================================================
-  // HITUNG M3 PAKAI
-  // =========================================================
 
   void calculate() {
     final a = double.tryParse(
@@ -627,10 +343,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
     pakai.text = hasil.round().toString();
   }
 
-  // =========================================================
-  // PILIH TANGGAL
-  // =========================================================
-
   Future<void> chooseReadingDate() async {
     final picked = await showDatePicker(
       context: context,
@@ -655,16 +367,11 @@ class _FormInputScreenState extends State<FormInputScreen> {
         );
       });
 
-      // Perbarui M3 Awal sesuai tanggal pencatatan.
       if (fkMeteranInduk != null) {
         await loadPreviousReading();
       }
     }
   }
-
-  // =========================================================
-  // FOTO METERAN
-  // =========================================================
 
   Future<void> choosePhoto(ImageSource source) async {
     try {
@@ -729,11 +436,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
     );
   }
 
-  
-  // =========================================================
-  // SIMPAN PENCATATAN
-  // =========================================================
-
   Future<void> submit() async {
     if (saving) return;
 
@@ -745,7 +447,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
       akhir.text.trim().replaceAll(',', '.'),
     );
 
-    // M3 Angkut
     final valAngkut = double.tryParse(
           angkut.text.trim().replaceAll(',', '.'),
         ) ??
@@ -779,10 +480,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
       return;
     }
 
-    // -------------------------------------------------------
-    // VALIDASI M3 AWAL DAN M3 AKHIR
-    // -------------------------------------------------------
-
     if (a == null || b == null || a < 0 || b < 0) {
       showMessage(
         context,
@@ -791,21 +488,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
       );
       return;
     }
-
-    // -------------------------------------------------------
-    // VALIDASI M3 ANGKUT
-    // -------------------------------------------------------
-    //
-    // Jika M3 Akhir lebih kecil dari M3 Awal,
-    // M3 Angkut harus lebih besar dari M3 Awal.
-    //
-    // Contoh:
-    // M3 Awal  = 3000
-    // M3 Akhir = 1000
-    // M3 Angkut = 9999
-    //
-    // M3 Pakai = (9999 - 3000) + 1000
-    //          = 7999
 
     if (b < a && valAngkut <= a) {
       showMessage(
@@ -817,28 +499,17 @@ class _FormInputScreenState extends State<FormInputScreen> {
       return;
     }
 
-    // -------------------------------------------------------
-    // HITUNG M3 PAKAI
-    // -------------------------------------------------------
-
     double hasilPakai;
 
     if (b >= a) {
-      // Pembacaan normal.
       hasilPakai = b - a;
     } else {
-      // Meter kembali ke angka lebih rendah.
       hasilPakai = (valAngkut - a) + b;
     }
 
     final valPakai = hasilPakai.round();
 
-    // Perbarui nilai M3 Pakai di form.
     pakai.text = valPakai.toString();
-
-    // -------------------------------------------------------
-    // VALIDASI FOTO
-    // -------------------------------------------------------
 
     if (photoBytes == null || photo == null) {
       showMessage(
@@ -848,10 +519,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
       );
       return;
     }
-
-    // -------------------------------------------------------
-    // KONFIRMASI SEBELUM MENYIMPAN
-    // -------------------------------------------------------
 
     final konfirmasi = await showDialog<bool>(
       context: context,
@@ -949,9 +616,11 @@ class _FormInputScreenState extends State<FormInputScreen> {
         } catch (_) {}
       }
 
-      // -------------------------------------------------------
-      // DATA PENCATATAN
-      // -------------------------------------------------------
+      // --- SIMPAN FOTO KE FOLDER HP ---
+      final directory = await getApplicationDocumentsDirectory();
+      final fotoPath = '${directory.path}/foto_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final File fotoFile = File(photo!.path);
+      await fotoFile.copy(fotoPath);
 
       final localRecord = <String, dynamic>{
         'local_id': DateTime.now()
@@ -968,27 +637,21 @@ class _FormInputScreenState extends State<FormInputScreen> {
         'm3_angkat': valAngkut.round(),
         'm3_pakai': valPakai,
         'tgl_baca_meter': selectedDate.toIso8601String(),
+        'foto_path': fotoPath, // <-- Gunakan Path
         'foto_nama': photo!.name,
-        'foto_base64': base64Encode(photoBytes!),
         'status_sinkronisasi': 'Tertunda',
       };
 
-      // Simpan terlebih dahulu ke perangkat.
-      await addOfflineRecord(localRecord);
+      // Simpan ke SQLite (Antrean Offline)
+      await DatabaseService.instance.insertAntrean(localRecord);
 
       bool sent = false;
 
       try {
         await sendRecordToServer(localRecord);
 
-        final queue = await getOfflineQueue();
-
-        queue.removeWhere(
-          (item) =>
-              item['local_id'] == localRecord['local_id'],
-        );
-
-        await saveOfflineQueue(queue);
+        // Hapus dari antrean SQLite jika berhasil
+        await DatabaseService.instance.deleteAntrean(localRecord['local_id']);
 
         sent = true;
       } catch (e) {
@@ -1031,11 +694,6 @@ class _FormInputScreenState extends State<FormInputScreen> {
       }
     }
   }
-
-
-  // =========================================================
-  // TAMPILAN FORM
-  // =========================================================
 
   @override
   Widget build(BuildContext context) {

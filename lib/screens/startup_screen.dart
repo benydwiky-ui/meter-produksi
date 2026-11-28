@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import 'dashboard_screen.dart';
 import 'login_screen.dart';
@@ -15,12 +16,33 @@ class _StartupScreenState extends State<StartupScreen> {
   @override
   void initState() {
     super.initState();
-    sessionFuture = _hasSession();
+    sessionFuture = _hasValidSession();
   }
 
-  Future<bool> _hasSession() async {
+  Future<bool> _hasValidSession() async {
     final token = await readToken();
-    return token != null && token.isNotEmpty;
+    if (token == null || token.isEmpty) return false;
+
+    final prefs = await SharedPreferences.getInstance();
+    final expiryString = prefs.getString('session_expiry');
+
+    if (expiryString == null) {
+      // Jika tidak ada waktu kadaluarsa, anggap valid (untuk kompatibilitas data lama)
+      return true; 
+    }
+
+    final expiryDate = DateTime.tryParse(expiryString);
+    if (expiryDate == null) return true;
+
+    if (DateTime.now().isAfter(expiryDate)) {
+      // Session sudah lewat 12 jam
+      await prefs.remove('token');
+      await prefs.remove('user_data');
+      await prefs.remove('session_expiry');
+      return false;
+    }
+
+    return true;
   }
 
   @override
@@ -31,7 +53,7 @@ class _StartupScreenState extends State<StartupScreen> {
         return const Scaffold(body: Center(child: CircularProgressIndicator()));
       }
       return snapshot.data == true 
-      ? DashboardScreen() 
+      ? const DashboardScreen() 
       : const LoginScreen();
     },
   );

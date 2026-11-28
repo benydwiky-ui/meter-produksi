@@ -1,8 +1,8 @@
-
 import 'package:flutter/material.dart';
 
 import '../config.dart';
 import '../models/helpers.dart';
+import '../services/database_service.dart'; // <-- Import DatabaseService
 import '../services/offline_service.dart';
 import 'record_detail_screen.dart';
 
@@ -23,10 +23,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
     super.initState();
     load();
   }
-
-  // =========================================================
-  // SINKRONISASI DATA OFFLINE
-  // =========================================================
 
   Future<void> syncNow() async {
     try {
@@ -54,10 +50,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
   }
 
-  // =========================================================
-  // MEMUAT RIWAYAT
-  // =========================================================
-
   Future<void> load() async {
     setState(() {
       loading = true;
@@ -65,65 +57,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
     });
 
     try {
-      final response = await apiGet('/pencatatan/riwayat');
+      // 1. Ambil Riwayat Server dari SQLite
+      final serverRecords = await DatabaseService.instance.getAllRiwayatServer();
+      
+      // 2. Ambil Antrean Offline dari SQLite
+      final pendingRecords = await DatabaseService.instance.getAntrean();
 
-      final dynamic list =
-          response['data'] ??
-          response['riwayat'] ??
-          response['pencatatan'] ??
-          [];
-
-      final pending = await getOfflineQueue();
-
-      final serverIds = list is List
-          ? list
-              .whereType<Map>()
-              .map((e) => e['id']?.toString())
-              .whereType<String>()
-              .toSet()
-          : <String>{};
-
-      final local = pending
-          .where(
-            (e) =>
-                !serverIds.contains(
-                  e['local_id']?.toString(),
-                ),
-          )
-          .map(
-            (e) => <String, dynamic>{
-              ...e,
-              'id': e['local_id'],
-              'status_sinkronisasi':
-                  'Tertunda (offline)',
-            },
-          )
-          .toList();
-
+      // 3. Gabungkan
       final combined = [
-        ...local,
-        ...(list is List ? list : []),
+        ...pendingRecords.map((e) => {...e, 'status_sinkronisasi': 'Tertunda (offline)'}),
+        ...serverRecords.map((e) => {...e, 'status_sinkronisasi': 'Terkirim ke server'}),
       ];
 
+      // 4. Urutkan berdasarkan tanggal terbaru
       combined.sort((a, b) {
-        final da = DateTime.tryParse(
-              (a is Map
-                      ? a['tgl_baca_meter']
-                      : null)
-                  ?.toString() ??
-              '',
-            ) ??
-            DateTime(1970);
-
-        final db = DateTime.tryParse(
-              (b is Map
-                      ? b['tgl_baca_meter']
-                      : null)
-                  ?.toString() ??
-              '',
-            ) ??
-            DateTime(1970);
-
+        final da = DateTime.tryParse(a['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
+        final db = DateTime.tryParse(b['tgl_baca_meter']?.toString() ?? '') ?? DateTime(1970);
         return db.compareTo(da);
       });
 
@@ -134,44 +83,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
         loading = false;
       });
     } catch (e) {
-      final pending = await getOfflineQueue();
-
       if (!mounted) return;
-
       setState(() {
         loading = false;
         error = e.toString();
-
-        records = pending
-            .map(
-              (item) => <String, dynamic>{
-                ...item,
-                'id': item['local_id'],
-                'status_sinkronisasi':
-                    'Tertunda (offline)',
-              },
-            )
-            .toList()
-          ..sort((a, b) {
-            final da = DateTime.tryParse(
-                  a['tgl_baca_meter']?.toString() ?? '',
-                ) ??
-                DateTime(1970);
-
-            final db = DateTime.tryParse(
-                  b['tgl_baca_meter']?.toString() ?? '',
-                ) ??
-                DateTime(1970);
-
-            return db.compareTo(da);
-          });
       });
     }
   }
-
-  // =========================================================
-  // TAMPILAN RIWAYAT
-  // =========================================================
 
   @override
   Widget build(BuildContext context) {

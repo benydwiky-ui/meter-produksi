@@ -24,12 +24,10 @@ class RecordDetailScreen extends StatelessWidget {
             _row('M3 Awal', record['m3_awal']),
             _row('M3 Akhir', record['m3_akhir']),
             _row('M3 Angkat', record['m3_angkat'] ?? record['m3_angkut']),
-            
-            // === TAMBAHAN M3 PAKAI ===
             _row('M3 Pakai', record['m3_pakai']), 
-            
             _row('Kode Petugas Sumber', record['fk_petugas_sumber']),
-            _row('Nomor Engine (Meter ID)', record['fk_n_engine']),
+            // ID Meteran disembunyikan karena isinya sama dengan No Meteran (MTR-xxx)
+            _row('No Meteran', record['no_meteran'] ?? record['fk_n_engine'] ?? '-'),   
             _row('Status Sinkronisasi', record['status_sinkronisasi'] ?? 'Terkirim ke server'),
           ]),
         ),

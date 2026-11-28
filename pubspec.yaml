@@ -1,4 +1,3 @@
-
 name: pencatatan_meter_mobile
 description: "Aplikasi Pencatatan Meter Produksi berbasis Flutter."
 publish_to: 'none'
@@ -16,14 +15,20 @@ dependencies:
   shared_preferences: ^2.2.0
   intl: ^0.18.1
   image_picker_for_web: ^3.1.1
-
-
+  path_provider: ^2.1.0
+  sqflite: ^2.3.0
+  path: ^1.8.0
+  
 dev_dependencies:
   flutter_test:
     sdk: flutter
 
   flutter_lints: ^6.0.0
 
+# TAMBAHKAN BAGIAN INI UNTUK MEMPERBAIKI ERROR JNI
+dependency_overrides:
+  jni: 1.1.2
+  jni_flutter: 1.0.4+1
+
 flutter:
   uses-material-design: true
-  

@@ -1,10 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import '../models/helpers.dart';
+import '../services/database_service.dart'; // <-- Import DatabaseService
 import 'dashboard_screen.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -37,11 +38,20 @@ class _LoginScreenState extends State<LoginScreen> {
         if (token == null || token.toString().isEmpty) {
           throw Exception('Token tidak ditemukan pada respons login.');
         }
-        final prefs = await SharedPreferences.getInstance(); // <-- Perlu import
+        final prefs = await SharedPreferences.getInstance();
         await prefs.setString('token', token.toString());
+        
         if (data['user'] is Map) {
           await prefs.setString('user_data', jsonEncode(data['user']));
         }
+
+        // Simpan waktu kadaluarsa 12 jam
+        final expiryTime = DateTime.now().add(const Duration(hours: 12)).toIso8601String();
+        await prefs.setString('session_expiry', expiryTime);
+
+        // --- CACHE DATA KE SQLITE ---
+        await _cacheDataToSqlite(token.toString());
+
         if (!mounted) return;
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
       } else {
@@ -51,6 +61,44 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) showMessage(context, 'Login gagal: $e', error: true);
     } finally {
       if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _cacheDataToSqlite(String token) async {
+    try {
+      final dbService = DatabaseService.instance;
+
+      // 1. Ambil & Simpan Master Meteran
+      final responseMeter = await http.get(
+        Uri.parse('$baseUrl/master-meteran'),
+        headers: {'Accept': 'application/json', 'Authorization': 'Bearer $token'},
+      );
+      if (responseMeter.statusCode == 200) {
+        final decoded = jsonDecode(responseMeter.body);
+        final list = decoded is Map ? (decoded['data'] ?? decoded['meteran'] ?? []) : decoded;
+        
+        await dbService.clearMasterMeteran();
+        await dbService.insertMasterMeteran(
+          (list as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        );
+      }
+
+      // 2. Ambil & Simpan Riwayat Pencatatan
+      final responseRiwayat = await http.get(
+        Uri.parse('$baseUrl/pencatatan/riwayat'),
+        headers: {'Accept': 'application/json', 'Authorization': 'Bearer $token'},
+      );
+      if (responseRiwayat.statusCode == 200) {
+        final decoded = jsonDecode(responseRiwayat.body);
+        final list = decoded is Map ? (decoded['data'] ?? decoded['riwayat'] ?? decoded['pencatatan'] ?? []) : decoded;
+        
+        await dbService.clearRiwayatServer();
+        await dbService.insertRiwayatServer(
+          (list as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        );
+      }
+    } catch (e) {
+      debugPrint('Gagal caching ke SQLite: $e');
     }
   }
 

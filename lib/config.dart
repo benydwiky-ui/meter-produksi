@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-String baseUrl = 'http://172.20.10.2:8000/api';
+String baseUrl = 'http://172.17.10.86:8000/api';
 
 Future<void> loadBaseUrl() async {
   final prefs = await SharedPreferences.getInstance();

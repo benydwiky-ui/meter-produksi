@@ -1,11 +1,16 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
+import 'database_service.dart'; // <-- Import DatabaseService untuk SQLite
 
-const String offlineQueueKey = 'pencatatan_offline_queue';
+const String offlineQueueKey = 'pencatatan_offline_queue'; // Masih dipakai untuk backward compatibility jika ada data lama
 String? lastSyncError;
 
+// =========================================================
+// FUNGSI LAMA (SharedPreferences) - Bisa dihapus jika sudah migrasi penuh ke SQLite
+// =========================================================
 Future<List<Map<String, dynamic>>> getOfflineQueue() async {
   final prefs = await SharedPreferences.getInstance();
   final raw = prefs.getString(offlineQueueKey);
@@ -30,6 +35,9 @@ Future<void> addOfflineRecord(Map<String, dynamic> record) async {
   await saveOfflineQueue(queue);
 }
 
+// =========================================================
+// FUNGSI PENGIRIMAN DATA (TIDAK DIUBAH)
+// =========================================================
 Future<void> sendRecordToServer(Map<String, dynamic> record) async {
   final token = await readToken();
   if (token == null || token.isEmpty) {
@@ -48,22 +56,40 @@ Future<void> sendRecordToServer(Map<String, dynamic> record) async {
       if (e.toString().contains('Antrean ini dibuat')) rethrow;
     }
   }
-  final imageBytes = base64Decode(record['foto_base64'].toString());
+
   final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/pencatatan/sync'));
   request.headers.addAll({
     'Accept': 'application/json',
     'Authorization': 'Bearer $token',
   });
+  
   request.fields['fk_petugas_sumber'] = record['fk_petugas_sumber'].toString();
   request.fields['fk_n_engine'] = record['fk_n_engine'].toString();
   request.fields['m3_awal'] = record['m3_awal'].toString();
   request.fields['m3_akhir'] = record['m3_akhir'].toString();
   request.fields['m3_angkat'] = (record['m3_angkat'] ?? record['m3_angkut'] ?? 0).toString();
   request.fields['tgl_baca_meter'] = record['tgl_baca_meter'].toString();
-  request.files.add(http.MultipartFile.fromBytes(
-    'foto_meteran', imageBytes,
-    filename: (record['foto_nama'] ?? 'foto_meteran.jpg').toString(),
-  ));
+
+  // Handle Foto: Prioritaskan foto_path (File), fallback ke foto_base64 (Data Lama)
+  if (record.containsKey('foto_path')) {
+    final file = File(record['foto_path'].toString());
+    if (await file.exists()) {
+      request.files.add(await http.MultipartFile.fromPath(
+        'foto_meteran', 
+        file.path,
+        filename: (record['foto_nama'] ?? 'foto_meteran.jpg').toString(),
+      ));
+    } else {
+      throw Exception('File foto tidak ditemukan di perangkat.');
+    }
+  } else if (record.containsKey('foto_base64')) {
+    final imageBytes = base64Decode(record['foto_base64'].toString());
+    request.files.add(http.MultipartFile.fromBytes(
+      'foto_meteran', imageBytes,
+      filename: (record['foto_nama'] ?? 'foto_meteran.jpg').toString(),
+    ));
+  }
+
   final streamed = await request.send().timeout(const Duration(seconds: 60));
   final response = await http.Response.fromStream(streamed);
   if (response.statusCode != 200 && response.statusCode != 201) {
@@ -74,21 +100,33 @@ Future<void> sendRecordToServer(Map<String, dynamic> record) async {
   }
 }
 
+// =========================================================
+// FUNGSI SINKRONISASI (SUDAH DISESUAIKAN KE SQLITE)
+// =========================================================
 Future<int> syncPendingRecords() async {
-  final queue = await getOfflineQueue();
+  // 1. Ambil antrean dari SQLite
+  final dbService = DatabaseService.instance;
+  final queue = await dbService.getAntrean();
+  
   if (queue.isEmpty) return 0;
-  final remaining = <Map<String, dynamic>>[];
+
   int sent = 0;
+  
+  // 2. Loop setiap data di antrean
   for (final record in queue) {
     try {
+      // Kirim ke server
       await sendRecordToServer(record);
+      
+      // 3. Jika sukses terkirim, HAPUS dari SQLite berdasarkan local_id
+      await dbService.deleteAntrean(record['local_id'].toString());
       sent++;
     } catch (e) {
       lastSyncError = e.toString();
-      remaining.add(record);
+      // Jika gagal, biarkan data tetap di SQLite agar bisa dicoba lagi nanti
     }
   }
-  await saveOfflineQueue(remaining);
-  if (remaining.isEmpty) lastSyncError = null;
+  
+  if (sent > 0) lastSyncError = null;
   return sent;
 }
