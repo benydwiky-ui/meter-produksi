@@ -3,13 +3,13 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
-import 'database_service.dart'; // <-- Import DatabaseService untuk SQLite
+import 'database_service.dart';
 
-const String offlineQueueKey = 'pencatatan_offline_queue'; // Masih dipakai untuk backward compatibility jika ada data lama
+const String offlineQueueKey = 'pencatatan_offline_queue';
 String? lastSyncError;
 
 // =========================================================
-// FUNGSI LAMA (SharedPreferences) - Bisa dihapus jika sudah migrasi penuh ke SQLite
+// FUNGSI LAMA (SharedPreferences) - Bisa dihapus jika migrasi penuh
 // =========================================================
 Future<List<Map<String, dynamic>>> getOfflineQueue() async {
   final prefs = await SharedPreferences.getInstance();
@@ -36,7 +36,7 @@ Future<void> addOfflineRecord(Map<String, dynamic> record) async {
 }
 
 // =========================================================
-// FUNGSI PENGIRIMAN DATA (TIDAK DIUBAH)
+// FUNGSI PENGIRIMAN DATA (SUDAH DIPERBAIKI UNTUK INTEGER)
 // =========================================================
 Future<void> sendRecordToServer(Map<String, dynamic> record) async {
   final token = await readToken();
@@ -63,14 +63,22 @@ Future<void> sendRecordToServer(Map<String, dynamic> record) async {
     'Authorization': 'Bearer $token',
   });
   
+  // --- PERBAIKAN: GUNAKAN .round() AGAR MENJADI INTEGER ---
   request.fields['fk_petugas_sumber'] = record['fk_petugas_sumber'].toString();
   request.fields['fk_n_engine'] = record['fk_n_engine'].toString();
-  request.fields['m3_awal'] = record['m3_awal'].toString();
-  request.fields['m3_akhir'] = record['m3_akhir'].toString();
-  request.fields['m3_angkat'] = (record['m3_angkat'] ?? record['m3_angkut'] ?? 0).toString();
+  
+  // Konversi ke num dulu, baru di-round, baru di-toString
+  final valAwal = (record['m3_awal'] as num?)?.round() ?? 0;
+  final valAkhir = (record['m3_akhir'] as num?)?.round() ?? 0;
+  final valAngkat = (record['m3_angkat'] as num? ?? 0).round();
+  
+  request.fields['m3_awal'] = valAwal.toString();
+  request.fields['m3_akhir'] = valAkhir.toString();
+  request.fields['m3_angkat'] = valAngkat.toString();
   request.fields['tgl_baca_meter'] = record['tgl_baca_meter'].toString();
+  // ---------------------------------------------------------
 
-  // Handle Foto: Prioritaskan foto_path (File), fallback ke foto_base64 (Data Lama)
+  // Handle Foto
   if (record.containsKey('foto_path')) {
     final file = File(record['foto_path'].toString());
     if (await file.exists()) {
@@ -101,32 +109,29 @@ Future<void> sendRecordToServer(Map<String, dynamic> record) async {
 }
 
 // =========================================================
-// FUNGSI SINKRONISASI (SUDAH DISESUAIKAN KE SQLITE)
+// FUNGSI SINKRONISASI (SQLITE)
 // =========================================================
 Future<int> syncPendingRecords() async {
-  // 1. Ambil antrean dari SQLite
   final dbService = DatabaseService.instance;
   final queue = await dbService.getAntrean();
   
-  if (queue.isEmpty) return 0;
+  if (queue.isEmpty) {
+    lastSyncError = "Tidak ada data di antrean offline.";
+    return 0;
+  }
 
   int sent = 0;
-  
-  // 2. Loop setiap data di antrean
+  lastSyncError = null;
+
   for (final record in queue) {
     try {
-      // Kirim ke server
       await sendRecordToServer(record);
-      
-      // 3. Jika sukses terkirim, HAPUS dari SQLite berdasarkan local_id
       await dbService.deleteAntrean(record['local_id'].toString());
       sent++;
     } catch (e) {
       lastSyncError = e.toString();
-      // Jika gagal, biarkan data tetap di SQLite agar bisa dicoba lagi nanti
     }
   }
   
-  if (sent > 0) lastSyncError = null;
   return sent;
 }

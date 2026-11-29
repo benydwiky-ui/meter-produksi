@@ -622,26 +622,24 @@ class _FormInputScreenState extends State<FormInputScreen> {
       final File fotoFile = File(photo!.path);
       await fotoFile.copy(fotoPath);
 
-      final localRecord = <String, dynamic>{
-        'local_id': DateTime.now()
-            .microsecondsSinceEpoch
-            .toString(),
+            final localRecord = <String, dynamic>{
+        'local_id': DateTime.now().microsecondsSinceEpoch.toString(),
         'owner_email': ownerEmail,
-        'nm_sumber':
-            selectedSource?['nm_sumber']?.toString() ?? '-',
+        'nm_sumber': selectedSource?['nm_sumber']?.toString() ?? '-',
         'fk_petugas_sumber': fkPetugasSumber,
         'fk_n_engine': fkMeteranInduk,
         'no_meteran': noMeteran,
-        'm3_awal': a.round(),
+        // Pastikan dibungkus round() agar tersimpan sebagai integer
+        'm3_awal': a.round(), 
         'm3_akhir': b.round(),
         'm3_angkat': valAngkut.round(),
-        'm3_pakai': valPakai,
+        'm3_pakai': valPakai, // valPakai sudah di-round sebelumnya
         'tgl_baca_meter': selectedDate.toIso8601String(),
-        'foto_path': fotoPath, // <-- Gunakan Path
+        'foto_path': fotoPath,
         'foto_nama': photo!.name,
         'status_sinkronisasi': 'Tertunda',
       };
-
+      
       // Simpan ke SQLite (Antrean Offline)
       await DatabaseService.instance.insertAntrean(localRecord);
 

@@ -24,28 +24,29 @@ class _HistoryScreenState extends State<HistoryScreen> {
     load();
   }
 
-  Future<void> syncNow() async {
+      Future<void> syncNow() async {
+    // Tampilkan loading sebentar (opsional)
+    showMessage(context, 'Memproses sinkronisasi...', error: false);
+
     try {
       final sent = await syncPendingRecords();
 
       if (!mounted) return;
 
-      showMessage(
-        context,
-        sent > 0
-            ? '$sent pencatatan berhasil disinkronkan.'
-            : 'Belum ada data yang berhasil dikirim. Periksa koneksi dan server.',
-        error: sent == 0,
-      );
-
-      await load();
+      if (sent > 0) {
+        showMessage(context, '$sent data berhasil dikirim ke server.', error: false);
+      } else {
+        // Jika sent = 0, berarti gagal kirim atau antrean kosong
+        showMessage(
+          context, 
+          'Gagal kirim. Detail: ${lastSyncError ?? "Antrean kosong atau server tidak merespon"}', 
+          error: true
+        );
+      }
+      await load(); // Refresh tampilan
     } catch (e) {
       if (mounted) {
-        showMessage(
-          context,
-          'Sinkronisasi gagal: $e',
-          error: true,
-        );
+        showMessage(context, 'Terjadi kesalahan sistem: $e', error: true);
       }
     }
   }
